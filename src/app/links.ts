@@ -62,10 +62,25 @@ export async function candidateCard(host: LinkHost, candidate: Candidate) {
     .map(item => ({ trigger_id: trigger.id, ticket_id: item.ticketId, reason: item.reason })))
   // Format the primary trigger like a worker input (including the message it replies to) and summarize earlier batch triggers as cards.
   const others = candidate.triggers.filter(trigger => trigger.id !== primary.id)
+  // Voice requests use separate source threads; subscriptions alone omit earlier
+  // deliverables. Offer candidates, not an implicit selected ticket.
+  const duet = primary.source === 'duet'
+  const recent = duet ? host.store.tickets.list()
+    .filter(ticket => !candidate.tickets.some(t => t.id === ticket.id))
+    .sort((a,b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0,8)
+    .map(ticket => ({ ticket_id:ticket.id, title:ticket.title, state:ticket.ended?.outcome ?? 'open' })) : []
   return { ...triggerMessage(primary, await sourceLink(host, primary), undefined, repliedTo(host, primary)), strength: candidate.strength,
     mode: settings.eval.mode, ...others.length ? { batch: others.map(trigger => triggerCard(trigger)) } : {},
     ...handedBack.length ? { handed_back: handedBack } : {}, ...relatedTickets(candidate.tickets),
     ...(delivered.length ? { delivered_to: delivered } : {}), ...(referenced.length ? { referenced_tickets: referenced.map(ticketCard) } : {}),
-    next_action: candidate.strength === 'explicit' ? 'Route it with orchestrator_route as dispatch says: accept, attach, stop or ignore.'
+    ...(duet ? {recent_workspace_tickets:recent} : {}),
+    next_action: duet ? [
+      'Check linked tickets and recent tasks. If the user asks to reformat, redraw, or correct the same deliverable, prefer attaching the request to the original ticket.',
+      'You may continue a completed ticket, but do not resume one the user stopped. Create a new ticket only for a different goal.',
+      'Recency alone does not imply relevance. If the intended ticket or goal is unclear, ask the user before routing:',
+      'call orchestrator_reply with purpose=answer, the current trigger_id, and a short, direct question in text. Then record ignore.',
+      'ignore.reason is internal and is not spoken. Ignore silently only if the request is a duplicate and adds no new information.',
+    ].join(' ')
+      : candidate.strength === 'explicit' ? 'Route it with orchestrator_route as dispatch says: accept, attach, stop or ignore.'
       : 'Ignore it with orchestrator_route if the card shows it touches no enabled rule; else assess it with orchestrator_eval, orchestrator_eval_read, then orchestrator_eval_decide.' }
 }

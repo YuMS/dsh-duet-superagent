@@ -3,7 +3,7 @@ import { key } from './ids.ts'
 import { UserError } from './errors.ts'
 import { latestAssignment, liveTicket, ticketOutcome } from './model.ts'
 import type { ChannelRef, Ticket, Trigger } from './model.ts'
-import type { ReplyStatus } from './ports.ts'
+import type { ReplyStatus, OutboundMessage } from './ports.ts'
 import { EnginePart } from './part.ts'
 
 /**
@@ -24,6 +24,16 @@ export interface Reply { id: string; status: ReplyStatus; reused: boolean }
  * an accept carries, and Assignments asks it to withdraw a question a report replaced.
  */
 export class Replies extends EnginePart {
+  private duetMeta(channel: ChannelRef, purpose: NonNullable<OutboundMessage['purpose']>, ticket?: Ticket, triggerId?: string): Partial<OutboundMessage> {
+    if (channel.source !== 'duet') return {}
+    const run = ticket && latestAssignment(ticket)
+    const outcome = ticket && ticketOutcome(ticket)
+    const status = outcome === 'stopped' || outcome === 'dropped' ? 'cancelled' : outcome === 'completed' || outcome === 'merged' ? 'completed'
+      : run?.report?.state === 'failed' ? 'failed' : run?.report?.state === 'ready' ? 'completed' : undefined
+    return { purpose, ...(triggerId ? {triggerId} : {}), ...(run ? {runId:run.id} : {}),
+      ...(ticket ? {sessionName:ticket.title} : {}), ...(purpose === 'result' && status ? {resultStatus:status} : {}),
+      ...(purpose === 'attention' && ticket?.attention ? {questionId:ticket.attention.id} : {}) }
+  }
   /**
    * Queue a message for the Channel its purpose names: an acknowledgement or an answer goes where that person's message was
    * written, attention where the message that raised the question was (or to the ticket's starting conversation), and a
@@ -41,7 +51,8 @@ export class Replies extends EnginePart {
    * and a person wrote it.
    */
   acknowledgeAccepted(ticketId: string, trigger: Trigger, text: string): void {
-    if (trigger.channel && trigger.human) this.options.outbox.send({ id: key('ack', trigger.id), channel: trigger.channel, text, kind: 'acknowledgement', ticketId })
+    if (trigger.channel && trigger.human) this.options.outbox.send({ id: key('ack', trigger.id), channel: trigger.channel, text, kind: 'acknowledgement', ticketId,
+      ...this.duetMeta(trigger.channel, 'acknowledgement', this.require(ticketId), trigger.id) })
   }
   /** Withdraw a ticket's question for a person from the outbox, unless it went out already. */
   withdrawAttention(attentionId: string): void { this.options.outbox.withdraw(key('attention-reply', attentionId)) }
@@ -57,7 +68,8 @@ export class Replies extends EnginePart {
     const existing = this.options.outbox.status(id)
     if (!existing && !trigger.human) throw new UserError('ackNotPerson')
     // Preserve the automatic or first queued acknowledgement.
-    if (!existing) this.options.outbox.send({ id, channel: trigger.channel, text: request.text, kind: 'acknowledgement', ticketId: ticket.id })
+    if (!existing) this.options.outbox.send({ id, channel: trigger.channel, text: request.text, kind: 'acknowledgement', ticketId: ticket.id,
+      ...this.duetMeta(trigger.channel, 'acknowledgement', ticket, trigger.id) })
     this.takeUp(ticket.id, trigger.id)
     return { id, status: this.options.outbox.status(id) ?? 'pending', reused: existing !== undefined }
   }
@@ -70,7 +82,9 @@ export class Replies extends EnginePart {
       const outcome = ticket && ticketOutcome(ticket)
       const reported = !!ticket && liveTicket(ticket) && latestAssignment(ticket)?.report?.state === 'ready'
       const ready = outcome === 'merged' || outcome === 'completed' || outcome === 'dropped' || reported
-      if (!ticket || !ready) throw new UserError('notReady')
+      const localTerminal = ticket && this.sourceChannel(ticket)?.source === 'duet'
+        && (outcome === 'stopped' || latestAssignment(ticket)?.report?.state === 'failed')
+      if (!ticket || (!ready && !localTerminal)) throw new UserError('notReady')
     }
     const attention = request.purpose === 'attention' ? ticket?.attention : undefined
     // Attention replies must match the ticket's currently open question text.
@@ -83,7 +97,8 @@ export class Replies extends EnginePart {
     const asker = attention?.triggerId ? this.repo.triggers.get(attention.triggerId) : undefined
     const channel = request.purpose === 'answer' ? trigger!.channel : asker?.channel ?? (ticket ? this.sourceChannel(ticket) : undefined)
     if (!channel) throw new UserError('noChannel')
-    this.options.outbox.send({ id, channel, text: request.text, kind: 'reply', ...ticket ? { ticketId: ticket.id } : {} })
+    this.options.outbox.send({ id, channel, text: request.text, kind: 'reply', ...ticket ? { ticketId: ticket.id } : {},
+      ...this.duetMeta(channel, request.purpose, ticket, trigger?.id) })
     if (request.purpose === 'answer' && ticket && trigger && ticket.answers?.includes(trigger.id)) {
       ticket.answers = ticket.answers.filter(item => item !== trigger.id)
       this.repo.tickets.save(ticket)
