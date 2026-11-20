@@ -292,6 +292,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | --- | --- |
 | `src/index.ts` | The main plugin entry: reads the machine settings, starts the Runtime, and gives it the restart that a save of a Source's account uses |
 | `src/duet/index.ts` | Local duet module, workspace runtimes and local prompts |
+| `src/duet/prompts.ts` | Local report/final delivery instructions and saved-default upgrades |
 | `src/duet/source.ts` | Authenticated local source, durable replies, questions and overview |
 | `src/duet/lab-trace.ts` | Local test-workspace event trace |
 | `src/duet/trace-store.ts` | Incremental execution records and attachment markers |
@@ -410,6 +411,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | Test | Covers |
 | --- | --- |
 | `tests/duet.spec.ts` | Local native Engine integration, receipt/result separation, replay and question isolation |
+| `tests/duet-prompts.spec.ts` | Brief report and complete final instructions, saved-default upgrades and custom-section preservation |
 | `tests/duet-trace.spec.ts` | Execution trace batching, restart recovery and content projection |
 | `tests/core-engine.spec.ts` | Domain rules on in-memory repositories: receiving, Eval, fan-out, resume and stop, interrupted Assignments, the pause, Policy changes, reports and outcomes, attaching, replies, failed deliveries and dismissed problems |
 | `tests/stage.spec.ts` | The Ticket stages, row by row |
