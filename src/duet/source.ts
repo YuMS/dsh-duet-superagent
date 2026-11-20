@@ -5,10 +5,12 @@ import type { SourceKind } from '../sources/kind.ts'
 import { RequestSchema, type AgentEvent } from './protocol.ts'
 import { DuetIds } from './ids.ts'
 import type { LabTrace } from './lab-trace.ts'
+import type { TraceStore } from './trace-store.ts'
 
 /** The Engine owns tasks; this adapter only translates authenticated local messages. */
 export class DuetSource {
   labTrace?:LabTrace
+  trace?:TraceStore
   private readonly listeners=new Set<()=>void>()
   private scheduled=false
   stateChanged() {

@@ -7,6 +7,7 @@ import { Runtime } from '../app/runtime.ts'
 import { key } from '../core/index.ts'
 import { DuetSource } from './source.ts'
 import { syntheticWorkspaceTrace } from './lab-trace.ts'
+import { TraceStore, traceJournal } from './trace-store.ts'
 import { resolveRoleModel } from '../app/role-models.ts'
 import type { RoleModel } from '../policy.ts'
 
@@ -76,7 +77,16 @@ export class DuetAgent extends Service {
         let source!:DuetSource
         const runtime=new Runtime(this.ctx,{localWorkspace:directory,stateDir:join(this.root,id),
           promptMaxChars:fixed(100000),admissionContextMaxPages:fixed(10),admissionContextTimeoutMs:fixed(15000)},
-          ()=>{}, {initialize:r=>{source=initializeLocal(r,options)},stateChanged:()=>source?.stateChanged()})
+          ()=>{}, {initialize:r=>{
+            source=initializeLocal(r,options)
+            source.trace=new TraceStore(r.store.db)
+            const off=this.ctx.on('session/event',(session,event)=>{
+              if(!source.owns(session.id))return
+              try{source.trace?.add('journal',{session_id:session.id,event:traceJournal(event)})}
+              catch{this.ctx.logger.warn('duet execution trace could not be queued')}
+            })
+            r.lifetime.addEventListener('abort',()=>{off();source.trace?.close()},{once:true})
+          },stateChanged:()=>source?.stateChanged()})
         this.masters.add(runtime.masterId)
         try {await runtime.ready; if(!runtime.configured())throw Error('duet_agent_not_ready')
           const lab=syntheticWorkspaceTrace(this.ctx,runtime,s=>source.owns(s))
