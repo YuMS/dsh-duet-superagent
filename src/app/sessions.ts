@@ -13,7 +13,7 @@ import { AgentDelivery, messageId } from './delivery.ts'
 import type { Effects } from './effects.ts'
 import type { Variable } from './execution-environment.ts'
 import { RetryHealth } from './retry-health.ts'
-import { initializeRoleModel, bindManagedRoleModel } from './role-models.ts'
+import { initializeRoleModel, bindManagedRoleModel, eventModelDisplay, modelDisplay } from './role-models.ts'
 import { bundledSkills } from './skill-files.ts'
 import { SKILL_PREFIX, type PromptVersion, type Prompts } from './prompts.ts'
 import type { Store } from './store.ts'
@@ -117,6 +117,8 @@ export class Sessions {
       const agent = ctx.agents.get(session.id)
       const binding = agent && agent.session === session ? this.bindings.get(agent) : undefined
       if (!agent || !binding || binding.subagent) return
+      const model=eventModelDisplay(event)
+      if(model)this.host.store.set(KV.sessions.model(agent.id),model)
       this.retryHealth.observe(agent.id, event)
       this.updateModelHealth()
     })
@@ -238,6 +240,20 @@ export class Sessions {
     const retry = sessionId ? this.retryHealth.get(sessionId) : undefined
     return retry ? { model_retry: retry } : {}
   }
+  /** Observed request/response first; a pending selection is never labelled as executed. */
+  modelInfo(sessionId:string) {
+    const observed=this.host.store.get(KV.sessions.model(sessionId))
+    if(observed)return observed
+    const agent=this.ctx.agents.get(sessionId as SessionId)
+    const requested=modelDisplay(agent?.session.requestHeader()?.config,'request')
+    if(requested)return requested
+    const selected=agent?.session.snapshotEvents().filter(e=>e.type==='model/selection').at(-1)
+    if(selected){const value=modelDisplay(selected.data,'selection');if(value)return value}
+    const ticketId=ticketOfSession(sessionId)
+    const saved=ticketId?this.host.store.get(`duet:worker-model:${sessionId}`):null
+    if(saved){try{return modelDisplay(JSON.parse(String(saved)),'configured')}catch{/* Older invalid metadata. */}}
+    return modelDisplay(sessionId===this.host.masterId?this.host.store.settings().eval.model:this.host.store.settings().executor.model,'configured')
+  }
   private updateModelHealth(): void {
     const retries = this.retryHealth.list()
     this.host.health.set(retries.length
@@ -256,6 +272,8 @@ export class Sessions {
     if (!master && !ticket) { this.limitSubagent(agent); return }
     const binding: SessionBinding = { disposers: [] }
     this.bindings.set(agent, binding)
+    const recorded=agent.session.snapshotEvents().map(eventModelDisplay).filter(Boolean).at(-1)
+    if(recorded)this.host.store.set(KV.sessions.model(agent.id),recorded)
     this.retryHealth.restore(agent.id, agent.session.snapshotEvents())
     if (agent.status === 'idle') this.retryHealth.clear(agent.id)
     this.updateModelHealth()

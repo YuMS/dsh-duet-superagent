@@ -6,6 +6,8 @@ import { RequestSchema, type AgentEvent } from './protocol.ts'
 import { DuetIds } from './ids.ts'
 import type { LabTrace } from './lab-trace.ts'
 import type { TraceStore } from './trace-store.ts'
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import { followupNotice } from '../app/notices.ts'
 
 /** The Engine owns tasks; this adapter only translates authenticated local messages. */
 export class DuetSource {
@@ -60,6 +62,43 @@ export class DuetSource {
     if(questionId)runtime.store.db.prepare('UPDATE duet_questions SET answered=1 WHERE id=?').run(questionId)
     })
     return {protocol:'duet_agent_v1',request_id:request.request_id,received:true,duplicate:false}
+  }
+  /** A person typing in a managed worker names that ticket explicitly, not by UI focus. */
+  receiveSessionInput(sessionId: string, message: UserMessage): boolean {
+    if (message.source.kind !== 'user' || !sessionId.startsWith('worker-')) return false
+    const { runtime } = this
+    const ticket = runtime.store.tickets.get(sessionId.slice('worker-'.length))
+    if (!ticket) return false
+    // Preserve native multimodal input rather than dropping attachments in a text relay.
+    if (!message.content.length || message.content.some(block => block.type !== 'text')) return false
+    const text = message.content.map(block => block.type === 'text' ? block.text : '').join('\n')
+    if (!text.trim()) return false
+    const requestId = key('duet-session', sessionId, message.id)
+    const id = key('duet', requestId)
+    runtime.store.atomic(() => {
+      const previous = runtime.store.triggers.get(id)
+      if (previous) {
+        if (previous.text !== text) throw Error('request_id_conflict')
+        return
+      }
+      // A separate thread avoids broadcasting typed input to other subscribed tasks.
+      // Persist intake and attach together: a retry must not deliver the text twice.
+      const result = runtime.receive({ id, source: 'duet', threads: [{ source: 'duet', id: requestId }],
+        actor: { source: 'duet', id: 'local-user' }, human: true, addressed: 'direct',
+        at: new Date().toISOString(), text,
+        channel: { source: 'duet', thread: `duet:${requestId}`, address: { request_id: requestId } },
+        meta: { request_id: requestId, duet_session: { session_id: sessionId, ticket_id: ticket.id,
+          input: 'typed', stopped: ticket.ended?.by === 'human' }, message_id: message.id } })
+      if (result === 'filtered') throw Error('agent_message_filtered')
+      // Human-stopped work needs a new routing decision. Engine.attach itself checks
+      // the mandate/policy and resumes completed work through the normal slot queue.
+      if (ticket.ended?.by !== 'human') {
+        runtime.engine.attach(ticket.id, id)
+        const notice = followupNotice(runtime.store, runtime.sources, id)
+        if (notice) runtime.sessions.relay(notice.id, notice.text)
+      }
+    })
+    return true
   }
   publish(message:OutboundMessage) {
     if(!message.purpose) throw Error('agent_message_purpose_missing')
@@ -131,6 +170,9 @@ export class DuetSource {
     return sessionId===this.runtime.masterId || this.runtime.store.tickets.list().some(t=>`worker-${t.id}`===sessionId)
   }
   // Local DSH page only. Native session IDs do not belong in the model prompt.
+  mainRow() {
+    return {session_id:this.runtime.masterId,name:'dsh-duet 主会话',model_info:this.runtime.sessions.modelInfo(this.runtime.masterId)}
+  }
   taskRows() {
     return this.runtime.store.tickets.list().map(ticket=>{
       const run=latestAssignment(ticket)
@@ -141,6 +183,7 @@ export class DuetSource {
       .sort((a,b)=>Number(!!a.finished_at)-Number(!!b.finished_at)||b.ticket.updatedAt.localeCompare(a.ticket.updatedAt))
       .map(({ticket,run,report,finished_at})=>{
         return {session_id:`worker-${ticket.id}`,task_id:this.ids.short('task',ticket.id),
+          model_info:this.runtime.sessions.modelInfo(`worker-${ticket.id}`),
           finished_at,
           run_id:run?this.ids.short('run',run.id):null,name:ticket.title.slice(0,200),
           state:ticket.ended?.outcome??(ticket.attention?'waiting_user':report?.state??run?.state??'queued')}

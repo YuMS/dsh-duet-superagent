@@ -294,6 +294,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/duet/index.ts` | Local duet module, workspace runtimes and local prompts |
 | `src/duet/prompts.ts` | Local report/final delivery instructions and saved-default upgrades |
 | `src/duet/source.ts` | Authenticated local source, durable replies, questions and overview |
+| `src/duet/session-input.ts` | Managed-session typed follow-up admission through durable task intake |
 | `src/duet/lab-trace.ts` | Local test-workspace event trace |
 | `src/duet/trace-store.ts` | Incremental execution records and attachment markers |
 | `src/duet/protocol.ts` | duet_agent_v1 request validation and external-message serialization |
@@ -339,7 +340,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/sessions.ts` | Sessions |
 | `src/app/delivery.ts` | `AgentDelivery`: delivers a message to a DeepSeek Harness agent once per request id, also across a restored Session |
 | `src/app/retry-health.ts` | `RetryHealth`: which Sessions wait on a model budget retry, for the `models` health entry |
-| `src/app/role-models.ts` | Resolves the Eval and Executor models, and seeds a new Session with its role's model |
+| `src/app/role-models.ts` | Resolves role models, seeds new Sessions, and projects observed model identity for local task displays |
 | `src/app/assessment.ts` | The MasterAssessor, the assessment schema and the window `orchestrator_eval` answers |
 | `src/app/execution-environment.ts` | The execution environment: its variables, a Ticket's values, the directory root and the lines of the prompt section, which `src/app/prompts.ts` fills into its template |
 | `src/app/source-context.ts` | `sourceContextOf`: each Source kind's `SourceContext` |
@@ -411,6 +412,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | Test | Covers |
 | --- | --- |
 | `tests/duet.spec.ts` | Local native Engine integration, receipt/result separation, replay and question isolation |
+| `tests/duet-session-input.spec.ts` | Typed follow-up recovery, main-session notification, deduplication and stopped-task authorization |
 | `tests/duet-prompts.spec.ts` | Brief report and complete final instructions, saved-default upgrades and custom-section preservation |
 | `tests/duet-trace.spec.ts` | Execution trace batching, restart recovery and content projection |
 | `tests/core-engine.spec.ts` | Domain rules on in-memory repositories: receiving, Eval, fan-out, resume and stop, interrupted Assignments, the pause, Policy changes, reports and outcomes, attaching, replies, failed deliveries and dismissed problems |

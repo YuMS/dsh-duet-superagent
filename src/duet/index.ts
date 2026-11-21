@@ -11,6 +11,7 @@ import { TraceStore, traceJournal } from './trace-store.ts'
 import { resolveRoleModel } from '../app/role-models.ts'
 import type { RoleModel } from '../policy.ts'
 import { localCommunication, localDelivery, upgradeLocalPrompts } from './prompts.ts'
+import { installSessionInput } from './session-input.ts'
 
 export interface DuetOptions { workspace_id?:string; executor_model?:RoleModel|null; manager_model?:RoleModel|null }
 
@@ -19,7 +20,7 @@ export const inject = ['agents', 'sessionController', 'sessionPersistence', 'wor
 declare module '@deepseek-ai/cordis' { interface Context { duetAgent: DuetAgent } }
 const fixed = (value:number) => ({get:()=>value}) as Volatile<number>
 
-export function initializeLocal(runtime:Runtime, options?:DuetOptions):DuetSource {
+export function initializeLocal(runtime:Runtime, options?:DuetOptions, context?:Context):DuetSource {
   const source = new DuetSource(runtime)
   runtime.sources.register(source.kind())
   const settings = runtime.store.settings()
@@ -34,6 +35,10 @@ export function initializeLocal(runtime:Runtime, options?:DuetOptions):DuetSourc
   }
   runtime.store.saveSettings(settings)
   updateLocalPrompts(runtime)
+  if (context) {
+    const off = installSessionInput(context, source)
+    runtime.lifetime.addEventListener('abort', off, { once: true })
+  }
   return source
 }
 
@@ -74,6 +79,12 @@ export class DuetAgent extends Service {
     const entry=this.entries.get(key(realpathSync(workspace.path)))
     return entry ? (await entry).source.taskRows() : []
   }
+  async mainRow(workspaceId:string) {
+    const workspace=this.ctx.workspaceRegistry.list().find(w=>w.id===workspaceId)
+    if(!workspace)throw Error('workspace_unavailable')
+    const entry=this.entries.get(key(realpathSync(workspace.path)))
+    return entry ? (await entry).source.mainRow() : null
+  }
   async open(workspaceId:string, options?:DuetOptions) {
     if(this.closing) throw Error('duet_agent_stopping')
     const workspace=this.ctx.workspaceRegistry.list().find(w=>w.id===workspaceId)
@@ -88,7 +99,7 @@ export class DuetAgent extends Service {
         const runtime=new Runtime(this.ctx,{localWorkspace:directory,stateDir:join(this.root,id),
           promptMaxChars:fixed(100000),admissionContextMaxPages:fixed(10),admissionContextTimeoutMs:fixed(15000)},
           ()=>{}, {initialize:r=>{
-            source=initializeLocal(r,options)
+            source=initializeLocal(r,options,this.ctx)
             source.trace=new TraceStore(r.store.db)
             const off=this.ctx.on('session/event',(session,event)=>{
               if(!source.owns(session.id))return

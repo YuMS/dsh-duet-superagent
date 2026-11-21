@@ -4,8 +4,16 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { agentEvents, installModelSelection, type Agent, type ModelSelection, type ModelSelectionRef } from '@deepseek-ai/dsh-agent'
 import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import { initializeRoleModel, bindManagedRoleModel } from '../src/app/role-models.ts'
+import { initializeRoleModel, bindManagedRoleModel, eventModelDisplay, modelDisplay } from '../src/app/role-models.ts'
 const contexts: Context[] = []
+it('projects only model identity and distinguishes configured, requested and returned models',()=>{
+  expect(modelDisplay({provider:'local',model:'small',apiKey:'secret'},'configured')).toEqual({provider:'local',model:'small',source:'configured'})
+  expect(eventModelDisplay({type:'request/header',data:{header:{config:{provider:'remote',model:'large',token:'secret'}}}})).toEqual({provider:'remote',model:'large',source:'request'})
+  expect(eventModelDisplay({type:'assistant/message',data:{message:{source:{kind:'model',provider:'remote',model:'fallback'}}}})).toEqual({provider:'remote',model:'fallback',source:'response'})
+  expect(eventModelDisplay({type:'assistant/message',data:{message:{source:{kind:'plugin',provider:'fake',model:'fake'}}}})).toBeNull()
+  expect(eventModelDisplay({type:'model/selection',data:{provider:'new',model:'unexecuted'}})).toBeNull()
+  expect(modelDisplay({provider:'local'},'request')).toBeNull()
+})
 afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose())); vi.restoreAllMocks() })
 async function fixture() {
   const ctx = new Context(); contexts.push(ctx); await ctx.plugin(SystemPrompt)

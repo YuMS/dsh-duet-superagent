@@ -153,8 +153,26 @@ it('reuses the master title and pins an existing executor model across re-ensure
   const settings=h.runtime.store.settings();settings.executor.model={provider:'new',model:'new'};h.runtime.store.saveSettings(settings)
   await h.runtime.sessions.ensure(id,h.directory,'任务','worker')
   expect(h.runtime.store.get(`duet:worker-model:${id}`)).toBe(original)
+  expect(h.duet!.taskRows().find(row=>row.session_id===id)?.model_info).toEqual({provider:'fixture',model:'default',source:'configured'})
   expect(h.ctx.workspaceRegistry.pinSession).toHaveBeenCalledTimes(1)
   expect(h.controller.selectModel).not.toHaveBeenCalled()
+})
+
+it('shows observed main and worker models independently without adding them to voice context',async()=>{
+  h=await startRuntime(undefined,true)
+  h.duet!.receive(message('models','完成任务'));await h.runtime.idle()
+  const result=await h.route({kind:'accept',trigger_id:key('duet','models'),title:'任务',worktree_name:'models',acknowledgement:'好的'})
+  await h.runtime.idle()
+  const worker=`worker-${(result.ticket as {ticket_id:string}).ticket_id}`
+  const emit=(id:string,type:string,data:unknown)=>h!.ctx.emit('session/event',h!.ctx.agents.get(id as never)!.session,{type,data} as never)
+  emit(h.runtime.masterId,'request/header',{header:{config:{provider:'local',model:'manager-small'}}})
+  emit(worker,'assistant/message',{message:{source:{kind:'model',provider:'remote',model:'executor-large'}}})
+  expect(h.duet!.mainRow().model_info).toEqual({provider:'local',model:'manager-small',source:'request'})
+  expect(h.duet!.taskRows()[0]?.model_info).toEqual({provider:'remote',model:'executor-large',source:'response'})
+  emit(worker,'model/selection',{provider:'remote',model:'not-yet-used'})
+  expect(h.duet!.taskRows()[0]?.model_info?.model).toBe('executor-large')
+  expect(JSON.stringify(h.duet!.overview())).not.toContain('executor-large')
+  expect(new DuetSource(h.runtime).mainRow().model_info?.model).toBe('manager-small')
 })
 
 it('result keeps its original run and status after a later task update',async()=>{

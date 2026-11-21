@@ -4,6 +4,21 @@ import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { RoleModel } from '../policy.ts'
 
+export type ModelDisplay = { provider:string; model:string; source:'response'|'request'|'selection'|'configured' }
+/** A small display projection, never the request envelope or provider credentials. */
+export function modelDisplay(value:unknown, source:ModelDisplay['source']):ModelDisplay|null {
+  if(!value || typeof value!=='object')return null
+  const {provider,model}=value as Record<string,unknown>
+  return typeof provider==='string' && provider.length>0 && typeof model==='string' && model.length>0
+    ? {provider,model,source}:null
+}
+export function eventModelDisplay(event:{type:string;data:unknown}):ModelDisplay|null {
+  const data=event.data as {header?:{config?:unknown};message?:{source?:{kind?:string}}}|undefined
+  if(event.type==='request/header')return modelDisplay(data?.header?.config,'request')
+  if(event.type==='assistant/message' && data?.message?.source?.kind==='model')return modelDisplay(data.message.source,'response')
+  return null
+}
+
 /** Resolve a configured route through the live provider; catalog membership is not a restriction. */
 export async function resolveRoleModel(ctx: Context, model: RoleModel): Promise<ModelSelection> {
   const effort = model.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(model.reasoningEffort) }

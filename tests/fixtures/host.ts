@@ -254,7 +254,7 @@ export async function startRuntime(seed?: (store: Store) => void, local = false)
   seeded.close()
   let duet:DuetSource|undefined
   const runtime = new Runtime(ctx, {...testMachine({ stateDir: directory }),...(local?{localWorkspace:directory}:{})}, vi.fn(),
-    local?{initialize:r=>{duet=initializeLocal(r)},stateChanged:()=>duet?.stateChanged()}:undefined)
+    local?{initialize:r=>{duet=initializeLocal(r,undefined,ctx)},stateChanged:()=>duet?.stateChanged()}:undefined)
   await runtime.ready
   if(!local) {
   runtime.sources.register(feishuKind); runtime.sources.register(githubKind)
