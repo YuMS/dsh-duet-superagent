@@ -4,9 +4,30 @@ import { key } from '../src/core/index.ts'
 import { RequestSchema, externalMarkup } from '../src/duet/protocol.ts'
 import { DuetSource } from '../src/duet/source.ts'
 import { DuetIds } from '../src/duet/ids.ts'
+import { DuetAgent } from '../src/duet/index.ts'
+import { join } from 'node:path'
 let h:Host|undefined
 afterEach(async()=>{await h?.stop();h=undefined})
 const message=(request_id:string,text:string,extra={})=>({protocol:'duet_agent_v1',request_id,message:{text,...extra}})
+
+it('retries a real workspace Runtime after failed session creation without leaving its service or lock',async()=>{
+  h=await startRuntime(undefined,true)
+  Object.assign(h.ctx.workspaceRegistry,{list:()=>[{id:'local',path:h!.directory}]})
+  const manager=new DuetAgent(h.ctx,join(h.directory,'workspace-runtimes'))
+  const runtimeName='duetAgentRuntime:'+key(join(h.directory,'workspace-runtimes',key(h.directory)))
+  try {
+    h.controller.resolveAgent.mockRejectedValueOnce(Error('simulated session initialization failure'))
+    await expect(manager.open('local')).rejects.toThrow('simulated session initialization failure')
+    expect(h.ctx.get(runtimeName)).toBeUndefined()
+    expect(manager.managedSessionIds()).toEqual([])
+    const [first,second]=await Promise.all([manager.open('local'),manager.open('local')])
+    expect(first===second).toBe(true)
+    expect(manager.managedSessionIds()).toHaveLength(1)
+    expect(Boolean(h.ctx.get(runtimeName))).toBe(true)
+  } finally { await manager.close() }
+  expect(h.ctx.get(runtimeName)).toBeUndefined()
+  expect(manager.managedSessionIds()).toEqual([])
+})
 
 it('local setup leaves PATH and Git environment unchanged and creates only managed sessions',async()=>{
   const before={...process.env}
@@ -156,6 +177,57 @@ it('reuses the master title and pins an existing executor model across re-ensure
   expect(h.duet!.taskRows().find(row=>row.session_id===id)?.model_info).toEqual({provider:'fixture',model:'default',source:'configured'})
   expect(h.ctx.workspaceRegistry.pinSession).toHaveBeenCalledTimes(1)
   expect(h.controller.selectModel).not.toHaveBeenCalled()
+})
+
+it('repairs an existing ungrouped untitled main Session without recreating it',async()=>{
+  h=await startRuntime(undefined,true)
+  const id=h.runtime.masterId,agent=h.ctx.agents.get(id as never)
+  const workspace=await h.ctx.workspaceRegistry.create(h.directory)
+  ;(workspace.sessionIds as unknown as string[]).splice(0)
+  ;(h.ctx.workspaceRegistry.pinnedSessionIds as unknown as string[]).splice(0)
+  await h.controller.rename({sessionId:id,title:'   '})
+  h.controller.create.mockClear();h.controller.rename.mockClear()
+  const attach=vi.spyOn(workspace,'attachSession').mockClear()
+  const restore=()=>h!.runtime.sessions.ensure(id,h!.directory,'dsh-duet 主 Session','orchestrator')
+  await restore()
+  expect(workspace.sessionIds).toContain(id)
+  expect(h.ctx.workspaceRegistry.pinnedSessionIds).toContain(id)
+  expect(h.controller.rename).toHaveBeenCalledExactlyOnceWith({sessionId:id,title:'dsh-duet 主 Session'})
+  expect(h.ctx.agents.get(id as never)).toBe(agent)
+  expect(h.controller.create).not.toHaveBeenCalled()
+  await restore()
+  expect(attach).toHaveBeenCalledTimes(1)
+  expect(h.controller.rename).toHaveBeenCalledTimes(1)
+})
+
+it.each(['我的工作助手','Untitled'])('keeps an existing explicit main title: %s',async title=>{
+  h=await startRuntime(undefined,true)
+  const id=h.runtime.masterId,workspace=await h.ctx.workspaceRegistry.create(h.directory)
+  ;(workspace.sessionIds as unknown as string[]).splice(0)
+  await h.controller.rename({sessionId:id,title})
+  h.controller.rename.mockClear()
+  await h.runtime.sessions.ensure(id,h.directory,'dsh-duet 主 Session','orchestrator')
+  expect(workspace.sessionIds).toContain(id)
+  expect(h.controller.rename).not.toHaveBeenCalled()
+})
+
+it('refuses a different workspace and can retry a failed membership repair',async()=>{
+  h=await startRuntime(undefined,true)
+  const id=h.runtime.masterId,workspace=await h.ctx.workspaceRegistry.create(h.directory)
+  const agent=h.ctx.agents.get(id as never)
+  h.controller.create.mockClear();h.controller.rename.mockClear()
+  await expect(h.runtime.sessions.ensure(id,join(h.directory,'other'),'default','orchestrator'))
+    .rejects.toThrow('session cwd does not match workspace')
+  expect(workspace.sessionIds).toContain(id)
+  ;(workspace.sessionIds as unknown as string[]).splice(0)
+  vi.spyOn(workspace,'attachSession').mockRejectedValueOnce(Error('temporary storage failure'))
+  await expect(h.runtime.sessions.ensure(id,h.directory,'default','orchestrator')).rejects.toThrow('temporary storage failure')
+  expect(workspace.sessionIds).not.toContain(id)
+  await h.runtime.sessions.ensure(id,h.directory,'default','orchestrator')
+  expect(workspace.sessionIds).toContain(id)
+  expect(h.ctx.agents.get(id as never)).toBe(agent)
+  expect(h.controller.create).not.toHaveBeenCalled()
+  expect(h.controller.rename).not.toHaveBeenCalled()
 })
 
 it('shows observed main and worker models independently without adding them to voice context',async()=>{

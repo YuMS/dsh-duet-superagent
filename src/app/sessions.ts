@@ -61,6 +61,7 @@ declare module '@deepseek-ai/cordis' {
  */
 const WORK_TOOLS = ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'bash', 'pwsh', 'job_output', 'job_list', 'job_kill', 'web_search',
   'web_fetch', 'skill', 'todo_write', 'subagent', 'list_subagent_models', 'send_message', 'list_agents', 'interrupt_agent']
+const MAIN_TOOLS = ['skill', 'bash', 'pwsh', 'read', 'read_image', 'job_output', 'job_list', 'job_kill']
 /** What the main Session is told when it would wait: what it waits for comes to it, and a waiting step holds back the next. */
 const NO_WAIT = 'Reports, follow_up notices, new candidates and a background job\'s end with its output arrive by themselves as messages; '
   + 'end the turn instead of waiting for them.'
@@ -69,6 +70,7 @@ const DEFAULT_WAIT = 'This shell waits up to 60 seconds by default: pass timeout
   + 'as a waiting step holds back new candidates.'
 /** `sleep` at a command position: the start, after ; & | ( { ! ` or a newline, or after a keyword or a command that runs it. */
 const SLEEP = /(?:^|[;&|({!`\n]|\b(?:do|then|else|elif|if|while|until|time|exec|nohup|command|env)\s)\s*(?:\S*\/)?sleep\b/
+const PWSH_SLEEP = /(?:^|[;&|({\n])\s*(?:start-sleep|sleep)\b/i
 /**
  * The main Session's guard: it refuses a bash command that runs sleep or asks to hold the step longer than 30 seconds, and a
  * job wait longer than 5 seconds. Under `standard`, as a main Session created before the router preset runs, the shell holds
@@ -77,8 +79,8 @@ const SLEEP = /(?:^|[;&|({!`\n]|\b(?:do|then|else|elif|if|while|until|time|exec|
  */
 function noWait({ name, arguments: input }: { name: string; arguments: unknown }, routed: () => boolean): string | undefined {
   const args = (input ?? {}) as { command?: unknown; timeoutMs?: unknown; run_in_background?: unknown; wait?: unknown; timeout_ms?: unknown }
-  if (name === 'bash') {
-    const sleeps = typeof args.command === 'string' && SLEEP.test(args.command)
+  if (name === 'bash' || name === 'pwsh') {
+    const sleeps = typeof args.command === 'string' && (name === 'pwsh' ? PWSH_SLEEP : SLEEP).test(args.command)
     if (sleeps || typeof args.timeoutMs === 'number' && args.timeoutMs > 30_000) return NO_WAIT
     if (args.timeoutMs === undefined && args.run_in_background !== true && !routed()) return DEFAULT_WAIT
   }
@@ -139,23 +141,31 @@ export class Sessions {
       if (status === 'idle' && !this.host.closing()) { this.retryHealth.clear(agent.id); this.updateModelHealth() }
     })
   }
-  /** Resolves or creates session `id` in workspace `cwd`, initializes its role model, decorates it with prompts/skills/tools, sets `danger-full-access` permissions, and renames it to `title`. */
+  /** Resolve or create a managed Session; restore the main Session's workspace and empty title without replacing history or a user-owned name. */
   async ensure(id: string, cwd: string, title: string, role: 'orchestrator' | 'worker'): Promise<Agent> {
     const ctx = this.ctx
     let created = false
+    const managedMain = !!this.host.presets && role === 'orchestrator' && id === this.host.masterId
+    let workspace: Awaited<ReturnType<typeof ctx.workspaceRegistry.create>> | undefined
     let result = await ctx.sessionController.resolveAgent(id as SessionId)
     if ('error' in result && result.error.code === 'session/not-found') {
       created = true
-      const workspace = await ctx.workspaceRegistry.create(cwd)
+      workspace = await ctx.workspaceRegistry.create(cwd)
       // A Session keeps the preset it was created with, one of the bundle's own (cordis.patch.yml).
       await ctx.sessionController.create({ sessionId: id as SessionId, workspaceId: workspace.id,
         agentPreset: role === 'worker' ? (this.host.presets?.worker ?? WORKER_PRESET) : (this.host.presets?.router ?? ROUTER_PRESET) })
-      if (this.host.presets && role === 'orchestrator' && id === this.host.masterId) {
-        await ctx.workspaceRegistry.pinSession(id as SessionId)
-      }
       result = await ctx.sessionController.resolveAgent(id as SessionId)
     }
     if ('error' in result) throw result.error
+    if (managedMain) {
+      workspace ??= await ctx.workspaceRegistry.create(cwd)
+      // DSH validates the persisted cwd against the canonical workspace path.
+      // A mismatch must fail, not move/recreate a Session or rewrite its header.
+      if (!workspace.sessionIds.includes(id as SessionId)) await workspace.attachSession(id as SessionId)
+      if (!ctx.workspaceRegistry.pinnedSessionIds.includes(id as SessionId)) {
+        await ctx.workspaceRegistry.pinSession(id as SessionId)
+      }
+    }
     const settings = this.host.store.settings()
     if(this.host.presets && !this.modelBindings.has(result.agent)) {
       const modelKey=`duet:worker-model:${id}`
@@ -168,7 +178,11 @@ export class Sessions {
     await this.modelBindings.get(result.agent)?.()
     await this.decorate(result.agent)
     ctx.permissionPresets.set(result.agent.session, 'danger-full-access')
-    if(created || !this.host.presets) await ctx.sessionController.rename({ sessionId: id as SessionId, title })
+    // Read the host title projection, not a full history scan or the UI's
+    // localized "Untitled" placeholder. Missing service means unknown, not empty.
+    const titles = ctx.get('sessionTitle') as { get(session: Agent['session']): { title: string } | undefined } | undefined
+    const emptyMainTitle = managedMain && titles !== undefined && !titles.get(result.agent.session)?.title.trim()
+    if(created || !this.host.presets || emptyMainTitle) await ctx.sessionController.rename({ sessionId: id as SessionId, title })
     return result.agent
   }
   /** Returns whether `sessionId` already holds the message delivered under `requestId`, or `false` if the session does not exist. */
@@ -297,7 +311,9 @@ export class Sessions {
     const register = this.registerTool(agent, binding)
     for (const tool of host.tools(agent, ticket)) register(tool.name, tool.description, tool.schema, tool.execute)
     if (master) {
-      binding.disposers.push(agent.ctx.tools.restrict({ allow: ['skill', 'bash', 'read', 'read_image', 'job_output', 'job_list', 'job_kill'] }),
+      const parent = scopeParentOf(agent)
+      const allow = MAIN_TOOLS.filter(name => agent.ctx.tools.get(name, parent))
+      binding.disposers.push(agent.ctx.tools.restrict({ allow }),
         agent.ctx.tools.guard(execution => noWait(execution, () => this.routed(agent))))
     } else {
       // An Executor Session keeps the profile's work tools it has, which DSH requires to be known; its own tools are not masked.

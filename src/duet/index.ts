@@ -12,6 +12,7 @@ import { resolveRoleModel } from '../app/role-models.ts'
 import type { RoleModel } from '../policy.ts'
 import { localCommunication, localDelivery, upgradeLocalPrompts } from './prompts.ts'
 import { installSessionInput } from './session-input.ts'
+import { ownedRuntime } from './runtime-scope.ts'
 
 export interface DuetOptions { workspace_id?:string; executor_model?:RoleModel|null; manager_model?:RoleModel|null }
 
@@ -62,7 +63,7 @@ export function updateLocalPrompts(runtime: Pick<Runtime, 'prompts'>): void {
 
 /** One lazy native Runtime per registered workspace; voice sockets only attach delivery. */
 export class DuetAgent extends Service {
-  private readonly entries = new Map<string,Promise<{runtime:Runtime,source:DuetSource}>>()
+  private readonly entries = new Map<string,Promise<{runtime:Runtime,source:DuetSource,dispose():Promise<void>}>>()
   private readonly masters = new Set<string>()
   private closing = false
   constructor(ctx:Context, private readonly root:string) { super(ctx,'duetAgent') }
@@ -96,28 +97,30 @@ export class DuetAgent extends Service {
     if(!entry) {
       entry=(async()=>{
         let source!:DuetSource
-        const runtime=new Runtime(this.ctx,{localWorkspace:directory,stateDir:join(this.root,id),
+        const owned=await ownedRuntime(this.ctx,ctx=>new Runtime(ctx,{localWorkspace:directory,stateDir:join(this.root,id),
           promptMaxChars:fixed(100000),admissionContextMaxPages:fixed(10),admissionContextTimeoutMs:fixed(15000)},
           ()=>{}, {initialize:r=>{
-            source=initializeLocal(r,options,this.ctx)
+            source=initializeLocal(r,options,ctx)
             source.trace=new TraceStore(r.store.db)
-            const off=this.ctx.on('session/event',(session,event)=>{
+            const off=ctx.on('session/event',(session,event)=>{
               if(!source.owns(session.id))return
               try{source.trace?.add('journal',{session_id:session.id,event:traceJournal(event)})}
               catch{this.ctx.logger.warn('duet execution trace could not be queued')}
             })
             r.lifetime.addEventListener('abort',()=>{off();source.trace?.close()},{once:true})
-          },stateChanged:()=>source?.stateChanged()})
+          },stateChanged:()=>source?.stateChanged()}))
+        const runtime=owned.runtime
         this.masters.add(runtime.masterId)
-        try {await runtime.ready; if(!runtime.configured())throw Error('duet_agent_not_ready')
+        try {if(this.closing)throw Error('duet_agent_stopping')
+          if(!runtime.configured())throw Error('duet_agent_not_ready')
           const lab=syntheticWorkspaceTrace(this.ctx,runtime,s=>source.owns(s))
           if(lab){source.labTrace=lab.trace;runtime.lifetime.addEventListener('abort',lab.close,{once:true})}
         }
-        catch(error){await runtime.stop();throw error}
-        return {runtime,source}
+        catch(error){try{await owned.dispose()}finally{this.masters.delete(runtime.masterId)};throw error}
+        return {runtime,source,dispose:owned.dispose}
       })()
       this.entries.set(id,entry)
-      void entry.catch(()=>this.entries.delete(id))
+      void entry.catch(()=>{if(this.entries.get(id)===entry)this.entries.delete(id)})
     }
     const current=await entry
     if(options) {
@@ -132,9 +135,10 @@ export class DuetAgent extends Service {
     this.closing=true
     await Promise.all([...this.entries.values()].map(async entry=>{
       const current=await entry.catch(()=>null)
-      await current?.runtime.stop()
+      await current?.dispose()
     }))
     this.entries.clear()
+    this.masters.clear()
   }
   async resume() {
     for(const workspace of this.ctx.workspaceRegistry.list()) {

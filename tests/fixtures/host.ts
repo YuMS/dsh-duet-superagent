@@ -163,6 +163,26 @@ export async function startRuntime(seed?: (store: Store) => void, local = false)
     return { done, collected: { stdout: reader(answers[argv.join(' ')] ?? ''), stderr: reader('') } }
   }) }
   const agents = new Map<string, FakeAgent>()
+  const sessionTitles = new Map<string, string>()
+  const sessionCwds = new Map<string, string>()
+  const workspaces = new Map<string, { id: string; path: string; sessionIds: string[]; attachSession: Mock<(id: string) => Promise<void>> }>()
+  const pinnedSessionIds: string[] = []
+  const workspaceRegistry = {
+    create: vi.fn(async (cwd: string) => {
+      let workspace = workspaces.get(cwd)
+      if (!workspace) {
+        const sessionIds: string[] = []
+        workspace = { id: cwd, path: cwd, sessionIds, attachSession: vi.fn(async (id: string) => {
+          if (sessionCwds.get(id) !== cwd) throw Error('session cwd does not match workspace')
+          if (!sessionIds.includes(id)) sessionIds.push(id)
+        }) }
+        workspaces.set(cwd, workspace)
+      }
+      return workspace
+    }),
+    pinnedSessionIds,
+    pinSession: vi.fn(async (id: string) => { if (!pinnedSessionIds.includes(id)) pinnedSessionIds.push(id) }),
+  }
   /** Each Session's next step, which takes the messages that wait for one. */
   const steps = new Map<string, () => void>(), claims = new Map<string, () => void>()
   const tools = new Map<string, Map<string, RegisteredTool>>()
@@ -171,8 +191,9 @@ export async function startRuntime(seed?: (store: Store) => void, local = false)
   const resolveDefault = async (id: string) => agents.has(id) ? { agent: agents.get(id) } : { error: { code: 'session/not-found' } }
   const controller = {
     modelCatalog:vi.fn(async()=>({default:{provider:'fixture',model:'default'},groups:[]})),
-    create: vi.fn(async ({ sessionId }: { sessionId: string }) => {
+    create: vi.fn(async ({ sessionId, workspaceId }: { sessionId: string; workspaceId?: string }) => {
       if (agents.has(sessionId)) return
+      sessionCwds.set(sessionId, workspaceId ?? directory)
       const agentCtx = new Context()
       const sessionTools = new Map<string, RegisteredTool>()
       tools.set(sessionId, sessionTools)
@@ -231,8 +252,10 @@ export async function startRuntime(seed?: (store: Store) => void, local = false)
         get status() { return status }, set status(next: string) { status = next; if (next === 'idle') for (const wake of idle.splice(0)) wake() },
         // Once its turn ended, as DSH's does.
         whenIdle: () => status === 'idle' ? Promise.resolve() : new Promise<void>(resolve => { idle.push(resolve) }) } as never)
+      if (workspaceId) await (await workspaceRegistry.create(workspaceId)).attachSession(sessionId)
     }),
-    selectModel: vi.fn(async () => {}), resolveAgent: vi.fn(resolveDefault), rename: vi.fn(async () => {}),
+    selectModel: vi.fn(async () => {}), resolveAgent: vi.fn(resolveDefault),
+    rename: vi.fn(async ({sessionId,title}: {sessionId:string;title:string}) => { sessionTitles.set(sessionId,title) }),
     prompt: vi.fn(() => { throw new Error('Plugin delivery must not use user RPC') }),
     inspect: vi.fn(async () => ({ events: [] })),
   }
@@ -242,7 +265,9 @@ export async function startRuntime(seed?: (store: Store) => void, local = false)
   const jobs = jobRegistry(id => agents.get(id))
   const subagents = subagentRuntime(agents)
   const services = { agents, llm: { resolveCallConfig: vi.fn(async (value: unknown) => value) }, sessionController: controller,
-    sessionPersistence: persistence, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }), pinSession: vi.fn(async (_id:string) => {}) }, permissionPresets: { set: () => {} }, subprocess, webServer,
+    sessionPersistence: persistence, workspaceRegistry,
+    sessionTitle: { get: (session: {id:string}) => sessionTitles.has(session.id) ? {title:sessionTitles.get(session.id)!} : undefined },
+    permissionPresets: { set: () => {} }, subprocess, webServer,
     jobs: jobs.service, subagents: subagents.service }
   const ctx = new Context()
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)
