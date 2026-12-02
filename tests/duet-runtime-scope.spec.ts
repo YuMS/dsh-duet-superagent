@@ -5,6 +5,28 @@ import { ownedRuntime } from '../src/duet/runtime-scope.ts'
 const contexts: Context[] = []
 afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose())) })
 function parent() { const ctx = new Context(); contexts.push(ctx); return ctx }
+it('declares services on the owned child scope and releases it independently', async () => {
+  const ctx = parent()
+  await ctx.plugin({ apply(child) {
+    new class extends Service {
+      constructor() { super(child, 'duet-test-dependency') }
+      ping() { return 'ok' }
+    }()
+  } })
+  let owned: Awaited<ReturnType<typeof ownedRuntime>> | undefined
+  await ctx.plugin({ inject: ['duet-test-dependency'], async apply(child) {
+    owned = await ownedRuntime(child, scope => {
+      // Property access exercises Cordis injection enforcement, unlike get().
+      const dependency = (scope as unknown as Record<string, { ping(): string }>)['duet-test-dependency']!
+      expect(dependency.ping()).toBe('ok')
+      return new Probe(scope, 'injected-runtime')
+    }, ['duet-test-dependency'])
+  } })
+  expect(owned).toBeDefined()
+  await owned!.dispose()
+  expect(ctx.get('injected-runtime')).toBeUndefined()
+  expect(ctx.get('duet-test-dependency')).toBeDefined()
+})
 class Probe extends Service {
   readonly ready: Promise<void>
   readonly stop = vi.fn(async () => {})
@@ -14,6 +36,12 @@ class Probe extends Service {
     this.ready = failure === 'ready' ? Promise.reject(Error('initialization failed')) : Promise.resolve()
   }
 }
+it('reports missing dependencies without returning an uninitialized runtime', async () => {
+  const ctx = parent(), create = vi.fn((child: Context) => new Probe(child, 'missing-runtime'))
+  await expect(ownedRuntime(ctx, create, ['unavailable-service'])).rejects.toThrow('duet_agent_dependencies_unavailable')
+  expect(create).not.toHaveBeenCalled()
+  expect(ctx.get('missing-runtime')).toBeUndefined()
+})
 for (const failure of ['constructor', 'ready'] as const) it(`releases registration after ${failure} failure and permits retry`, async () => {
   const ctx = parent()
   let failed: Probe | undefined

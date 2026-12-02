@@ -12,6 +12,8 @@ const message=(request_id:string,text:string,extra={})=>({protocol:'duet_agent_v
 
 it('retries a real workspace Runtime after failed session creation without leaving its service or lock',async()=>{
   h=await startRuntime(undefined,true)
+  // The real host provides these dependencies before activating the duet module.
+  for (const name of ['tools','systemPrompt','skills']) h.ctx.reflect.provide(name,{})
   Object.assign(h.ctx.workspaceRegistry,{list:()=>[{id:'local',path:h!.directory}]})
   const manager=new DuetAgent(h.ctx,join(h.directory,'workspace-runtimes'))
   const runtimeName='duetAgentRuntime:'+key(join(h.directory,'workspace-runtimes',key(h.directory)))

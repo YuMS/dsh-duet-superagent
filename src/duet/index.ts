@@ -108,7 +108,7 @@ export class DuetAgent extends Service {
               catch{this.ctx.logger.warn('duet execution trace could not be queued')}
             })
             r.lifetime.addEventListener('abort',()=>{off();source.trace?.close()},{once:true})
-          },stateChanged:()=>source?.stateChanged()}))
+          },stateChanged:()=>source?.stateChanged()}), inject)
         const runtime=owned.runtime
         this.masters.add(runtime.masterId)
         try {if(this.closing)throw Error('duet_agent_stopping')
